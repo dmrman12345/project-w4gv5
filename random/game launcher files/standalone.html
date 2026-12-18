@@ -476,74 +476,61 @@ async function cachedFetch(url, options = {}, cacheName = CACHE_NAME) {
 // GITHUB API
 // ------------------------------------------------------------
 
-async function getTree() {
+async function getTree(cacheName = CACHE_NAME) {
   const treeURL = API + "/git/trees/main?recursive=1";
   let cache = null;
 
-  // Keep the GitHub file tree alongside the game files. The launcher needs
-  // this list to resolve file paths before it can use its cached downloads.
+  // Check this game's saved file tree BEFORE contacting GitHub.
+  // This prevents an API request every time the launcher is opened.
   if ("caches" in window) {
     try {
-      cache = await caches.open(CACHE_NAME);
-    } catch (error) {
-      console.warn("[GAME CACHE] Could not open the game cache for the file tree:", error);
-    }
-  }
+      cache = await caches.open(cacheName);
+      const savedTree = await cache.match(treeURL);
 
-  try {
-    const response = await fetch(treeURL, { cache: "no-store" });
+      if (savedTree) {
+        const tree = await savedTree.json();
 
-    if (!response.ok) {
-      const details = await response.text();
-      throw new Error(
-        "GitHub tree request failed (" + response.status + "): " + details
-      );
-    }
-
-    const tree = await response.json();
-
-    if (!tree.tree || tree.truncated) {
-      throw new Error("GitHub returned an incomplete file tree.");
-    }
-
-    if (cache) {
-      try {
-        await cache.put(
-          treeURL,
-          new Response(JSON.stringify(tree), {
-            headers: { "Content-Type": "application/json" }
-          })
-        );
-        console.log("[GAME CACHE] Saved the GitHub file tree.");
-      } catch (error) {
-        console.warn("[GAME CACHE] Could not save the GitHub file tree:", error);
-      }
-    }
-
-    return tree;
-
-  } catch (error) {
-    // If the network is unavailable, fall back to the tree saved during
-    // an earlier online launch.
-    if (cache) {
-      try {
-        const savedTree = await cache.match(treeURL);
-
-        if (savedTree) {
-          const tree = await savedTree.json();
-
-          if (tree.tree && !tree.truncated) {
-            console.log("[GAME CACHE] Using the saved GitHub file tree (offline).");
-            return tree;
-          }
+        if (tree.tree && !tree.truncated) {
+          console.log("[GAME CACHE] Using the saved GitHub file tree:", cacheName);
+          return tree;
         }
-      } catch (cacheError) {
-        console.warn("[GAME CACHE] Could not read the saved file tree:", cacheError);
       }
+    } catch (error) {
+      console.warn("[GAME CACHE] Could not read the saved file tree:", error);
     }
-
-    throw error;
   }
+
+  // Only request the GitHub API when this game's tree has not been cached yet.
+  const response = await fetch(treeURL, { cache: "no-store" });
+
+  if (!response.ok) {
+    const details = await response.text();
+    throw new Error(
+      "GitHub tree request failed (" + response.status + "): " + details
+    );
+  }
+
+  const tree = await response.json();
+
+  if (!tree.tree || tree.truncated) {
+    throw new Error("GitHub returned an incomplete file tree.");
+  }
+
+  if (cache) {
+    try {
+      await cache.put(
+        treeURL,
+        new Response(JSON.stringify(tree), {
+          headers: { "Content-Type": "application/json" }
+        })
+      );
+      console.log("[GAME CACHE] Saved the GitHub file tree in", cacheName);
+    } catch (error) {
+      console.warn("[GAME CACHE] Could not save the GitHub file tree:", error);
+    }
+  }
+
+  return tree;
 }
 
 async function getRawFile(path, cacheName = CACHE_NAME) {
@@ -1063,7 +1050,7 @@ function getTinyObjectURL(relativePath) {
 
   if (!file) return null;
 
-  const blobURL = API + "/git/blobs/" + file.sha;
+  const blobURL = TINY_RAW_BASE + normalized;
   const blob = tinyMemoryCache.get(blobURL);
 
   if (!blob) return null;
@@ -1084,7 +1071,7 @@ function getTinyBlob(relativePath) {
 
   if (!file) return null;
 
-  return tinyMemoryCache.get(API + "/git/blobs/" + file.sha) || null;
+  return tinyMemoryCache.get(TINY_RAW_BASE + normalized) || null;
 }
 
 
@@ -1195,7 +1182,7 @@ async function getTinyFileText(relativePath) {
     );
   }
 
-  const blobURL = API + "/git/blobs/" + file.sha;
+  const blobURL = TINY_RAW_BASE + relativePath;
   let blob = tinyMemoryCache.get(blobURL);
 
   if (!blob) {
@@ -1570,7 +1557,7 @@ async function preloadTinyFiles(tinyFiles) {
     try { cache = await caches.open(TINY_CACHE_NAME); }
     catch (error) { console.warn("[TINY FISHING CACHE] Using memory-only cache:", error); }
   }
-  const queue = tinyFiles.map(file => ({ file, url: API + "/git/blobs/" + file.sha }));
+  const queue = tinyFiles.map(file => ({ file, url: TINY_RAW_BASE + file.path.slice(TINY_BASE.length) }));
   let nextIndex = 0, completed = 0, restored = 0;
   const workerCount = Math.min(4, queue.length);
   async function worker() {
@@ -1584,7 +1571,7 @@ async function preloadTinyFiles(tinyFiles) {
         catch (error) { console.warn("[TINY FISHING CACHE] Read failed:", error); }
       }
       if (!blob) {
-        const response = await fetch(item.url, { cache: "no-store", headers: { Accept: "application/vnd.github.raw+json" } });
+        const response = await fetch(item.url, { cache: "no-store" });
         if (!response.ok) throw new Error("Could not download " + item.file.path + ": HTTP " + response.status);
         blob = await response.blob();
         if (cache) {
@@ -1620,7 +1607,7 @@ async function startTinyFishing() {
 
     status("Connecting to GitHub...");
 
-    const tree = await getTree();
+    const tree = await getTree(TINY_CACHE_NAME);
 
     const tinyFiles = tree.tree.filter(file =>
       file.type === "blob" &&
@@ -1658,7 +1645,7 @@ async function startTinyFishing() {
 
     for (const file of tinyFiles) {
       const relativePath = file.path.slice(TINY_BASE.length);
-      const blobURL = API + "/git/blobs/" + file.sha;
+      const blobURL = TINY_RAW_BASE + relativePath;
 
       redirects[relativePath] = blobURL;
 
