@@ -1782,7 +1782,6 @@ async function startTinyFishing() {
 
   } catch (error) {
     tinyDebugLog("TINY FISHING STARTUP FAILED", error);
-    if (!tinyDebugCode) tinyDebugSetCode("TF-STARTUP-01", "Tiny Fishing could not finish starting.");
     showTinyDebug(true);
     console.error("[TINY FISHING ERROR]", error);
 
