@@ -159,6 +159,45 @@ button:disabled {
   font-size: 13px;
 }
 
+#tinyDebugToggle {
+  position: fixed;
+  z-index: 1000002;
+  top: 10px;
+  right: 10px;
+}
+
+#tinyDebugPanel {
+  position: fixed;
+  z-index: 1000001;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  max-height: 42vh;
+  overflow: auto;
+  padding: 12px;
+  box-sizing: border-box;
+  color: #eee;
+  background: rgba(15, 15, 15, 0.96);
+  border: 1px solid #666;
+  border-radius: 6px;
+  font: 12px/1.45 Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#tinyDebugPanel strong {
+  display: block;
+  margin-bottom: 8px;
+  color: #fff;
+  font: bold 13px Arial, sans-serif;
+}
+
+#tinyDebugOutput {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 
 /* DELETE FILES CONFIRMATION */
 .modal-backdrop {
@@ -288,6 +327,11 @@ button:disabled {
     </div>
 
     <div id="status">Preparing Slope Plus...</div>
+    <button id="tinyDebugToggle" class="utility-button hidden" type="button">Show Debug</button>
+    <div id="tinyDebugPanel" class="hidden" aria-live="polite">
+      <strong>Tiny Fishing Debug Log</strong>
+      <pre id="tinyDebugOutput">Waiting for Tiny Fishing...</pre>
+    </div>
     <div id="gameContainer"></div>
   </div>
 
@@ -312,6 +356,9 @@ const menu = document.getElementById("menu");
 const gameView = document.getElementById("gameView");
 const gameContainer = document.getElementById("gameContainer");
 const statusBox = document.getElementById("status");
+const tinyDebugToggle = document.getElementById("tinyDebugToggle");
+const tinyDebugPanel = document.getElementById("tinyDebugPanel");
+const tinyDebugOutput = document.getElementById("tinyDebugOutput");
 
 const playSlopeButton = document.getElementById("playSlope");
 const playTinyFishingButton = document.getElementById("playTinyFishing");
@@ -344,6 +391,95 @@ let loaderScript = null;
 function status(message) {
   statusBox.textContent = message;
 }
+
+const tinyDebugLines = [];
+let tinyDebugCaptureInstalled = false;
+
+function tinyDebugLog(message, details) {
+  if (activeGame !== "tiny") return;
+
+  const timestamp = new Date().toLocaleTimeString();
+  let line = "[" + timestamp + "] " + String(message);
+
+  if (details !== undefined) {
+    if (details instanceof Error) {
+      line += "\\n" + (details.stack || details.message);
+    } else if (typeof details === "string") {
+      line += "\\n" + details;
+    } else {
+      try {
+        line += "\\n" + JSON.stringify(details);
+      } catch (error) {
+        line += "\\n" + String(details);
+      }
+    }
+  }
+
+  tinyDebugLines.push(line);
+  if (tinyDebugLines.length > 100) tinyDebugLines.shift();
+
+  tinyDebugOutput.textContent = tinyDebugLines.join("\\n\\n");
+  tinyDebugOutput.scrollTop = tinyDebugOutput.scrollHeight;
+}
+
+function tinyDebugPhase(message) {
+  tinyDebugLog("PHASE: " + message);
+  status(message);
+}
+
+function showTinyDebug(open = true) {
+  tinyDebugPanel.classList.toggle("hidden", !open);
+  tinyDebugToggle.textContent = open ? "Hide Debug" : "Show Debug";
+}
+
+tinyDebugToggle.addEventListener("click", () => {
+  showTinyDebug(tinyDebugPanel.classList.contains("hidden"));
+});
+
+function installTinyDebugCapture() {
+  if (tinyDebugCaptureInstalled) return;
+  tinyDebugCaptureInstalled = true;
+
+  window.addEventListener("error", event => {
+    if (activeGame !== "tiny") return;
+
+    const message = event.message || "Resource or script loading error";
+    const location = event.filename
+      ? event.filename + ":" + event.lineno + ":" + event.colno
+      : "";
+
+    tinyDebugLog("BROWSER ERROR: " + message, location);
+    showTinyDebug(true);
+  }, true);
+
+  window.addEventListener("unhandledrejection", event => {
+    if (activeGame !== "tiny") return;
+
+    tinyDebugLog("UNHANDLED PROMISE REJECTION", event.reason);
+    showTinyDebug(true);
+  });
+
+  const originalConsoleError = console.error.bind(console);
+  console.error = (...args) => {
+    if (activeGame === "tiny") {
+      tinyDebugLog("console.error", args.map(value =>
+        value instanceof Error ? (value.stack || value.message) : String(value)
+      ).join(" "));
+      showTinyDebug(true);
+    }
+    originalConsoleError(...args);
+  };
+
+  const originalConsoleWarn = console.warn.bind(console);
+  console.warn = (...args) => {
+    if (activeGame === "tiny") {
+      tinyDebugLog("console.warn", args.map(String).join(" "));
+    }
+    originalConsoleWarn(...args);
+  };
+}
+
+installTinyDebugCapture();
 
 
 // ------------------------------------------------------------
@@ -1605,9 +1741,15 @@ async function startTinyFishing() {
     setTinyFishingBase();
     createTinyFishingDOM();
 
-    status("Connecting to GitHub...");
+    tinyDebugLines.length = 0;
+    tinyDebugOutput.textContent = "Starting Tiny Fishing...";
+    tinyDebugToggle.classList.remove("hidden");
+    showTinyDebug(false);
+    tinyDebugLog("Tiny Fishing launch requested.");
+    tinyDebugPhase("Checking saved game file list...");
 
     const tree = await getTree(TINY_CACHE_NAME);
+    tinyDebugLog("File tree loaded.", "Entries: " + tree.tree.length);
 
     const tinyFiles = tree.tree.filter(file =>
       file.type === "blob" &&
@@ -1661,15 +1803,16 @@ async function startTinyFishing() {
     patchXHR(redirects);
     patchAudioWorklet();
 
-    status("Downloading Tiny Fishing files...");
+    tinyDebugPhase("Checking and caching Tiny Fishing files...");
+    tinyDebugLog("Tiny Fishing files found.", "Files: " + tinyFiles.length);
 
     await preloadTinyFiles(tinyFiles);
+    tinyDebugLog("All Tiny Fishing files are available in memory/cache.");
 
     // Load the localization CSV before GameMaker initializes.
     tinyTranslationCSV = await getTinyFileText("html5game/trads.csv");
 
-    status("Preparing Tiny Fishing...");
-
+    tinyDebugPhase("Preparing Tiny Fishing scripts and assets...");
     patchTinyImageLoading();
 
     for (const file of tinyFiles) {
@@ -1681,7 +1824,9 @@ async function startTinyFishing() {
     const jqueryCode = await getTinyFileText("jquery.min.js");
     const gameCode = await getTinyFileText("TinyFishing.js");
 
+    tinyDebugPhase("Loading jQuery...");
     await injectTinyScript(jqueryCode, "jquery");
+    tinyDebugLog("jQuery loaded.");
 
     const supportScriptOrder = [
       "html5game/tph_SDKManager.js",
@@ -1705,10 +1850,13 @@ async function startTinyFishing() {
         );
       }
 
+      tinyDebugPhase("Loading support script: " + relativePath);
       await loadTinySupportScript(relativePath);
     }
 
+    tinyDebugPhase("Loading the main game engine...");
     await injectTinyScript(gameCode, "engine");
+    tinyDebugLog("Main game engine loaded.");
 
     // GameMaker reads included text files through its internal synchronous reader.
     // Serve the already-downloaded CSV directly instead of relying on a browser request.
@@ -1738,15 +1886,18 @@ async function startTinyFishing() {
       throw new Error("GameMaker_Init was not found.");
     }
 
-    status("Starting Tiny Fishing...");
-
+    tinyDebugPhase("Calling GameMaker_Init()...");
     window.GameMaker_Init();
 
+    tinyDebugLog("GameMaker_Init() returned without throwing.");
     statusBox.style.display = "none";
+    showTinyDebug(false);
 
     console.log("[TINY FISHING] Started successfully.");
 
   } catch (error) {
+    tinyDebugLog("TINY FISHING STARTUP FAILED", error);
+    showTinyDebug(true);
     console.error("[TINY FISHING ERROR]", error);
 
     status("ERROR: " + error.message);
