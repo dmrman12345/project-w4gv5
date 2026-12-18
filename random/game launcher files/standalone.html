@@ -522,7 +522,21 @@ if (playTinyFishingButton) {
     statusBox.style.display = "block";
     gameContainer.innerHTML = "";
 
-    await startTinyFishing();
+    // Reveal the debug control before any Tiny Fishing setup or downloads run.
+    // This ensures it remains available even if startup fails very early.
+    tinyDebugLines.length = 0;
+    tinyDebugOutput.textContent = "Tiny Fishing launch requested. Waiting for startup...";
+    tinyDebugToggle.classList.remove("hidden");
+    showTinyDebug(false);
+    tinyDebugLog("Play button clicked; debug capture is ready.");
+
+    try {
+      await startTinyFishing();
+    } catch (error) {
+      tinyDebugLog("UNEXPECTED STARTUP ERROR", error);
+      showTinyDebug(true);
+      status("ERROR: " + (error && error.message ? error.message : String(error)));
+    }
 
     tinyLoading = false;
     playTinyFishingButton.disabled = false;
