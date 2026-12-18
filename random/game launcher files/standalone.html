@@ -192,6 +192,16 @@ button:disabled {
   font: bold 13px Arial, sans-serif;
 }
 
+ #tinyDebugSummary {
+  margin: 0 0 10px;
+  padding: 9px;
+  border: 1px solid #555;
+  border-radius: 4px;
+  background: #252525;
+  color: #fff;
+  font: bold 13px/1.5 Arial, sans-serif;
+}
+
 #tinyDebugOutput {
   margin: 0;
   white-space: pre-wrap;
@@ -330,6 +340,7 @@ button:disabled {
     <button id="tinyDebugToggle" class="utility-button hidden" type="button">Show Debug</button>
     <div id="tinyDebugPanel" class="hidden" aria-live="polite">
       <strong>Tiny Fishing Debug Log</strong>
+      <div id="tinyDebugSummary">No error code yet. Start Tiny Fishing to check.</div>
       <pre id="tinyDebugOutput">Waiting for Tiny Fishing...</pre>
     </div>
     <div id="gameContainer"></div>
@@ -359,6 +370,7 @@ const statusBox = document.getElementById("status");
 const tinyDebugToggle = document.getElementById("tinyDebugToggle");
 const tinyDebugPanel = document.getElementById("tinyDebugPanel");
 const tinyDebugOutput = document.getElementById("tinyDebugOutput");
+const tinyDebugSummary = document.getElementById("tinyDebugSummary");
 
 const playSlopeButton = document.getElementById("playSlope");
 const playTinyFishingButton = document.getElementById("playTinyFishing");
@@ -394,6 +406,15 @@ function status(message) {
 
 const tinyDebugLines = [];
 let tinyDebugCaptureInstalled = false;
+let tinyDebugCurrentPhase = "Not started";
+let tinyDebugCode = null;
+
+function tinyDebugSetCode(code, message) {
+  if (tinyDebugCode) return;
+  tinyDebugCode = code;
+  tinyDebugSummary.textContent = "ERROR CODE: " + code + " — " + message + "\\nLAST STAGE: " + tinyDebugCurrentPhase + "\\nTell me only the code: " + code;
+  showTinyDebug(true);
+}
 
 function tinyDebugLog(message, details) {
   if (activeGame !== "tiny") return;
@@ -423,6 +444,7 @@ function tinyDebugLog(message, details) {
 }
 
 function tinyDebugPhase(message) {
+  tinyDebugCurrentPhase = message;
   tinyDebugLog("PHASE: " + message);
   status(message);
 }
@@ -462,9 +484,15 @@ function installTinyDebugCapture() {
   const originalConsoleError = console.error.bind(console);
   console.error = (...args) => {
     if (activeGame === "tiny") {
-      tinyDebugLog("console.error", args.map(value =>
+      const errorText = args.map(value =>
         value instanceof Error ? (value.stack || value.message) : String(value)
-      ).join(" "));
+      ).join(" ");
+      tinyDebugLog("console.error", errorText);
+      if (/Failed to load audio worklets/i.test(errorText)) {
+        tinyDebugSetCode("TF-AUDIO-01", "Audio worklet failed; compatibility audio fallback was started.");
+      } else if (!tinyDebugCode) {
+        tinyDebugSetCode("TF-CONSOLE-01", "The game reported a browser error.");
+      }
       showTinyDebug(true);
     }
     originalConsoleError(...args);
@@ -525,6 +553,9 @@ if (playTinyFishingButton) {
     // Reveal the debug control before any Tiny Fishing setup or downloads run.
     // This ensures it remains available even if startup fails very early.
     tinyDebugLines.length = 0;
+    tinyDebugCode = null;
+    tinyDebugCurrentPhase = "Starting Tiny Fishing";
+    tinyDebugSummary.textContent = "Starting... an error code will appear if something fails.";
     tinyDebugOutput.textContent = "Tiny Fishing launch requested. Waiting for startup...";
     tinyDebugToggle.classList.remove("hidden");
     showTinyDebug(false);
@@ -1756,6 +1787,9 @@ async function startTinyFishing() {
     createTinyFishingDOM();
 
     tinyDebugLines.length = 0;
+    tinyDebugCode = null;
+    tinyDebugCurrentPhase = "Preparing the game";
+    tinyDebugSummary.textContent = "Starting... an error code will appear if something fails.";
     tinyDebugOutput.textContent = "Starting Tiny Fishing...";
     tinyDebugToggle.classList.remove("hidden");
     showTinyDebug(false);
@@ -1836,7 +1870,19 @@ async function startTinyFishing() {
     }
 
     const jqueryCode = await getTinyFileText("jquery.min.js");
-    const gameCode = await getTinyFileText("TinyFishing.js");
+    let gameCode = await getTinyFileText("TinyFishing.js");
+
+    // If the browser refuses the AudioWorklet module, GameMaker normally only
+    // logs the error and never creates its audio bus. Use its compatibility
+    // audio backend so the game can continue without the worklet.
+    const workletFailureHandler = '.catch((_z61)=>{console.error("Failed to load audio worklets => "+_z61);});';
+    const workletFallbackHandler = '.catch((_z61)=>{console.error("Failed to load audio worklets => "+_z61);try{_O51=true;_y61();console.warn("Tiny Fishing compatibility audio fallback initialized.");}catch(_fallbackError){console.error("Tiny Fishing audio fallback failed => "+_fallbackError);}});';
+    if (gameCode.includes(workletFailureHandler)) {
+      gameCode = gameCode.replace(workletFailureHandler, workletFallbackHandler);
+      tinyDebugLog("Audio worklet fallback patch applied.");
+    } else {
+      tinyDebugLog("Audio worklet fallback patch was not found in the game engine.");
+    }
 
     tinyDebugPhase("Loading jQuery...");
     await injectTinyScript(jqueryCode, "jquery");
@@ -1911,6 +1957,7 @@ async function startTinyFishing() {
 
   } catch (error) {
     tinyDebugLog("TINY FISHING STARTUP FAILED", error);
+    if (!tinyDebugCode) tinyDebugSetCode("TF-STARTUP-01", "Tiny Fishing could not finish starting.");
     showTinyDebug(true);
     console.error("[TINY FISHING ERROR]", error);
 
