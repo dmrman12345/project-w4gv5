@@ -477,31 +477,74 @@ async function cachedFetch(url, options = {}, cacheName = CACHE_NAME) {
 // ------------------------------------------------------------
 
 async function getTree() {
-  const response = await fetch(
-    API + "/git/trees/main?recursive=1",
-    { cache: "no-store" }
-  );
+  const treeURL = API + "/git/trees/main?recursive=1";
+  let cache = null;
 
-  if (!response.ok) {
-    const details = await response.text();
-
-    throw new Error(
-      "GitHub tree request failed (" +
-      response.status +
-      "): " +
-      details
-    );
+  // Keep the GitHub file tree alongside the game files. The launcher needs
+  // this list to resolve file paths before it can use its cached downloads.
+  if ("caches" in window) {
+    try {
+      cache = await caches.open(CACHE_NAME);
+    } catch (error) {
+      console.warn("[GAME CACHE] Could not open the game cache for the file tree:", error);
+    }
   }
 
-  const tree = await response.json();
+  try {
+    const response = await fetch(treeURL, { cache: "no-store" });
 
-  if (!tree.tree || tree.truncated) {
-    throw new Error("GitHub returned an incomplete file tree.");
+    if (!response.ok) {
+      const details = await response.text();
+      throw new Error(
+        "GitHub tree request failed (" + response.status + "): " + details
+      );
+    }
+
+    const tree = await response.json();
+
+    if (!tree.tree || tree.truncated) {
+      throw new Error("GitHub returned an incomplete file tree.");
+    }
+
+    if (cache) {
+      try {
+        await cache.put(
+          treeURL,
+          new Response(JSON.stringify(tree), {
+            headers: { "Content-Type": "application/json" }
+          })
+        );
+        console.log("[GAME CACHE] Saved the GitHub file tree.");
+      } catch (error) {
+        console.warn("[GAME CACHE] Could not save the GitHub file tree:", error);
+      }
+    }
+
+    return tree;
+
+  } catch (error) {
+    // If the network is unavailable, fall back to the tree saved during
+    // an earlier online launch.
+    if (cache) {
+      try {
+        const savedTree = await cache.match(treeURL);
+
+        if (savedTree) {
+          const tree = await savedTree.json();
+
+          if (tree.tree && !tree.truncated) {
+            console.log("[GAME CACHE] Using the saved GitHub file tree (offline).");
+            return tree;
+          }
+        }
+      } catch (cacheError) {
+        console.warn("[GAME CACHE] Could not read the saved file tree:", cacheError);
+      }
+    }
+
+    throw error;
   }
-
-  return tree;
 }
-
 
 async function getRawFile(path, cacheName = CACHE_NAME) {
   const response = await cachedFetch(
